@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>EdgeChat — 解説</title>
+<link rel="stylesheet" href="explainer.css" />
+</head>
+<body>
+<div class="wrap">
+<h1 class="brand"><span class="b">EdgeChat</span> — 解説</h1>
+<nav class="nav">
+  <a href="index.html">概要</a>
+  <a href="websocket.html">WebSocket</a>
+  <a href="discord.html">Discord</a>
+  <a href="edgechat.html" class="active">EdgeChat</a>
+  <a href="cloudflare.html">Cloudflare</a>
+</nav>
+
+<div class="topic">EdgeChat</div>
+
+<!-- abstract -->
+<section>
+  <h2>Abstract</h2>
+  <div class="triple">
+    <div><span class="k what">What</span><span>Cloudflare エッジ上の<b>チャンネル型リアルタイムチャット</b>。加えて<b>WebSocket の状態を可視化する計器</b>を持つ。</span></div>
+    <div><span class="k why">Why</span><span>チャットとして使えると同時に、<b>接続・配信・在席の内部挙動を「見て学べる」</b>こと。核は「<b>接続数 ≠ 人数</b>」の可視化。</span></div>
+    <div><span class="k how">How</span><span>名前を入れて入室 → 送信。右パネルを <b>Members / WS state / Console</b> で切替。パスワードで非公開化。</span></div>
+  </div>
+
+  <svg class="fig" viewBox="0 0 600 200" role="img" aria-label="1チャンネル=1 DO と fan-out">
+    <defs><marker id="mfan" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6Z" fill="#8a90a2"/></marker></defs>
+    <rect x="20" y="20" width="84" height="32" rx="7" fill="#eef0ff" stroke="#5865f2"/><text x="62" y="41" text-anchor="middle" font-size="12" fill="#3b41a8">user A</text>
+    <rect x="20" y="84" width="84" height="32" rx="7" fill="#eef0ff" stroke="#5865f2"/><text x="62" y="105" text-anchor="middle" font-size="12" fill="#3b41a8">user B</text>
+    <rect x="20" y="148" width="84" height="32" rx="7" fill="#eef0ff" stroke="#5865f2"/><text x="62" y="169" text-anchor="middle" font-size="12" fill="#3b41a8">user C</text>
+    <line x1="104" y1="36" x2="244" y2="92" stroke="#8a90a2" marker-end="url(#mfan)"/>
+    <line x1="104" y1="100" x2="244" y2="100" stroke="#8a90a2" marker-end="url(#mfan)"/>
+    <line x1="104" y1="164" x2="244" y2="108" stroke="#8a90a2" marker-end="url(#mfan)"/>
+    <rect x="248" y="62" width="150" height="76" rx="10" fill="#eafaf0" stroke="#23a55a"/>
+    <text x="323" y="88" text-anchor="middle" font-size="12.5" fill="#1f7a45" font-weight="600">Channel DO</text>
+    <text x="323" y="106" text-anchor="middle" font-size="10.5" fill="#5b6172">①SQLite保存</text>
+    <text x="323" y="122" text-anchor="middle" font-size="10.5" fill="#5b6172">②全員へ複製</text>
+    <line x1="398" y1="100" x2="486" y2="100" stroke="#23a55a" marker-end="url(#mfan)"/>
+    <text x="444" y="92" text-anchor="middle" font-size="10.5" fill="#1f7a45">fan-out</text>
+    <rect x="490" y="68" width="94" height="62" rx="8" fill="#f4f6ff" stroke="#c9cee0"/>
+    <text x="537" y="94" text-anchor="middle" font-size="11" fill="#3b41a8">全員へ</text>
+    <text x="537" y="112" text-anchor="middle" font-size="11" fill="#3b41a8">message</text>
+  </svg>
+  <p class="cap">1チャンネル＝1 DO。送信は保存され、接続中の全員へ配信(fan-out)される</p>
+
+  <h3>主な機能</h3>
+  <ul>
+    <li><b>L1 Members</b>＝在席一覧（同一ユーザは重複排除）＝“製品”のプレゼンス。</li>
+    <li><b>L2 WS state</b>＝生のソケット状態（接続数・地域・状態色分け）＝普段隠れている内部の可視化。</li>
+    <li><b>Console</b>＝送受信フレームの観察＋任意フレーム送信。</li>
+    <li>運用: パスワードで非公開化、入室時に同一クライアントの旧接続を整理、手動クローズ。</li>
+  </ul>
+</section>
+
+<!-- detail -->
+<section>
+  <h2>Detail</h2>
+
+  <h3>1. 構成 — なぜ3層に分けるか</h3>
+  <svg class="fig" viewBox="0 0 600 200" role="img" aria-label="EdgeChat のアーキテクチャ">
+    <defs><marker id="march" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6Z" fill="#8a90a2"/></marker></defs>
+    <rect x="20" y="62" width="120" height="60" rx="9" fill="#eef0ff" stroke="#5865f2"/>
+    <text x="80" y="88" text-anchor="middle" font-size="13" fill="#3b41a8" font-weight="600">ブラウザ</text>
+    <text x="80" y="106" text-anchor="middle" font-size="11" fill="#5b6172">app.js</text>
+    <rect x="222" y="56" width="150" height="72" rx="9" fill="#fff" stroke="#5865f2"/>
+    <text x="297" y="82" text-anchor="middle" font-size="13" fill="#3b41a8" font-weight="600">Worker (Hono)</text>
+    <text x="297" y="100" text-anchor="middle" font-size="11" fill="#5b6172">ルーター＋ゲート</text>
+    <text x="297" y="116" text-anchor="middle" font-size="10.5" fill="#9aa0ad">静的Assetsも経由</text>
+    <rect x="446" y="56" width="138" height="72" rx="9" fill="#eafaf0" stroke="#23a55a"/>
+    <text x="515" y="80" text-anchor="middle" font-size="13" fill="#1f7a45" font-weight="600">Channel DO</text>
+    <text x="515" y="98" text-anchor="middle" font-size="10.5" fill="#1f7a45">接続保持・SQLite</text>
+    <text x="515" y="114" text-anchor="middle" font-size="10.5" fill="#1f7a45">fan-out</text>
+    <line x1="140" y1="84" x2="218" y2="84" stroke="#8a90a2" marker-end="url(#march)"/>
+    <text x="179" y="76" text-anchor="middle" font-size="10" fill="#5b6172">wss /ws/:ch</text>
+    <line x1="372" y1="84" x2="442" y2="84" stroke="#8a90a2" marker-end="url(#march)"/>
+    <text x="407" y="76" text-anchor="middle" font-size="10" fill="#5b6172">getByName 転送</text>
+    <line x1="515" y1="128" x2="515" y2="168" stroke="#23a55a"/>
+    <line x1="515" y1="168" x2="80" y2="168" stroke="#23a55a"/>
+    <line x1="80" y1="168" x2="80" y2="126" stroke="#23a55a" marker-end="url(#march)"/>
+    <text x="300" y="184" text-anchor="middle" font-size="11" fill="#1f7a45">message を接続中の全員へ配信 (fan-out)</text>
+  </svg>
+  <p class="cap">3層構成。Worker は決定的に同一 DO へ転送、DO が保持・保存・配信を担う</p>
+  <ul>
+    <li><b>Worker（Hono）</b>＝状態を持たない<b>薄いルーター</b>。<code>GET /ws/:channel</code> を <code>getByName(channel)</code> で<b>チャンネル名から決定的に同じ DO</b>へ取り次ぐ。なぜ薄いか：状態を持つと「どの拠点で動くか不定」な Worker では一貫性を保てないため、状態は DO に寄せる。元リクエストを<b>そのまま転送</b>するのは、WebSocket の Upgrade と接続元情報 <code>request.cf</code>（地域など）を壊さないため。</li>
+    <li><b>Channel Durable Object</b>＝チャンネル1個に<b>ただ1つ</b>のインスタンス。そのチャンネルの全 WebSocket を保持し、配信（fan-out）と履歴保存を一手に担う。状態の<b>単一集約点</b>になるのが肝。</li>
+    <li><b>静的アセット</b>＝<code>public/</code> を Workers Assets で配信。<code>run_worker_first</code> で<b>必ず Worker を先に通す</b>ので、認証ゲートがアセットにも効く。</li>
+  </ul>
+
+  <h3>2. メッセージプロトコル — なぜ1接続に多種を流すか</h3>
+  <p>入室・送信・履歴要求・可視化・クローズ…と用途は多いが、接続を用途別に何本も張るのは無駄。そこで<b>1本の WebSocket 上を JSON で流し、<code>type</code> フィールドで種類を分岐</b>する（多重化）。サーバーは <code>type</code> を見てハンドラを選ぶ。</p>
+  <table>
+    <tr><th>Client → Server</th><th>Server → Client</th></tr>
+    <tr><td><code>hello</code>{name, clientId}</td><td><code>welcome</code>{connId,userId,channel}</td></tr>
+    <tr><td><code>send</code>{text}</td><td><code>message</code>{id,userId,name,text,ts}</td></tr>
+    <tr><td><code>history</code>{before?,limit?}</td><td><code>history</code>{messages[]}</td></tr>
+    <tr><td><code>inspect</code>{on}</td><td><code>presence</code>{members[]} / <code>inspector</code>{do,conns[]}</td></tr>
+    <tr><td><code>close</code>{connId} / <code>closeAll</code></td><td><code>event</code>{kind,detail,ts} / <code>error</code>{code,message}</td></tr>
+    <tr><td><code>ping</code></td><td><code>pong</code></td></tr>
+  </table>
+
+  <h3>3. データモデル — なぜ ULID か</h3>
+  <ul>
+    <li>SQLite <code>messages(id TEXT PK, user_id, name, text, ts)</code> ＋ <code>idx_messages_ts</code>。<code>meta(k,v)</code> に channel / fanOuts。</li>
+    <li><b>id は単調増加 ULID</b>。ULID は「<b>先頭が時刻・後続が乱数</b>」のため、<b>辞書順に並べると生成順になる</b>。これにより、別途タイムスタンプで並べ替えなくても <code>id</code> だけで<b>順序と履歴ページング</b>が安定する。さらに<b>同一ミリ秒内でも乱数部を増加</b>させて単調にしてあり、同じ ms の複数メッセージが<b>バラバラな順に並ぶ不具合</b>を防いでいる。</li>
+    <li>履歴は直近 <b>1000 件</b>でローテーション（保存量を一定に抑え、無制限な増加を防ぐ）。</li>
+    <li>接続ごとのメタ <code>ConnMeta</code> は <code>serializeAttachment</code> で<b>ソケット自身に貼り付ける</b>。これは Hibernation（後述）で DO がメモリから退避しても、起床時に<b>各接続の素性を復元</b>できるようにするため。</li>
+  </ul>
+
+  <h3>4. 順序保証と fan-out — なぜ全員が同じ順序で見えるか</h3>
+  <p><b>fan-out</b>とは「1つの入力を多数へ複製して配ること」。チャットでは「1人の送信を、接続中の全員へ配る」処理にあたる。EdgeChat の DO は<b>単一スレッド</b>なので、<code>send</code> を受けたとき「①SQLite へ INSERT → ②全ソケットへ <code>message</code> を送信」を<b>割り込みなく</b>実行できる。結果、<b>保存された順序＝全員に届く順序</b>が一致し、誰の画面でも同じ並びになる（並行処理にありがちな順序のねじれが起きない）。</p>
+
+  <h3>5. 2階層の可視化 — なぜ「接続数 ≠ 人数」か</h3>
+  <p>EdgeChat の学習上の核心。普通のチャットは「人」しか見せないが、内部では「<b>ソケット（接続）</b>」が動いている。1人がタブを2つ開けば<b>2接続＝1人</b>。リロード直後は古い接続が一瞬残る。この差を見えるようにしている。</p>
+  <ul>
+    <li><b>L1 presence（Members）</b>＝<b>人</b>の一覧。<code>userId</code> で重複排除し、<code>hello</code> 前（名前が無い接続）は除外。これが“製品として”見せるプレゼンス。</li>
+    <li><b>L2 inspector（WS state）</b>＝<b>生のソケット</b>の一覧。接続カード（<code>connId</code> / <code>userId</code> / 地域 / メッセージ数 / 経過）と状態（<b>入室済み</b>／<b>idle</b>＝60 秒無送信／<b>未参加</b>＝<code>hello</code> 前）を色分け表示。DO サマリ（<code>socketCount</code>, <code>storedMessages</code>, <code>fanOuts</code>）も出す。</li>
+    <li><b>Console</b>＝送受信フレームのログと任意フレーム送信。プロトコルを手で触って確かめられる。</li>
+  </ul>
+
+  <h3>6. アクセスゲート — なぜこの作りか</h3>
+  <ul>
+    <li>secret <code>GATE_PASSWORD</code> が設定されているときだけ有効。未認証は <code>/login</code> へ誘導。</li>
+    <li>Cookie に入れるのは<b>パスワードそのものではなく</b> <code>SHA-256("edgechat-gate:v1:"+password)</code> のトークン。理由：生パスワードを保存・送信しないため、また固定の接頭辞（ドメイン分離）で<b>他用途のハッシュと一致しない</b>ようにするため。<code>HttpOnly</code> で<b>JS から盗めない</b>、HTTPS 時は <code>Secure</code>。</li>
+    <li><code>run_worker_first</code> により<b>静的・WS・API すべてが先に Worker を通る</b>。これが無いと静的アセットがゲートを<b>素通り</b>してしまう。</li>
+  </ul>
+
+  <h3>7. ソケットのライフサイクル管理 — ゾンビとコストの両立</h3>
+  <ul>
+    <li><b>keepalive</b>：クライアントが 25 秒ごとに <code>ping</code> を送る。NAT/プロキシが無通信接続を切るのを防ぐため。応答は <code>setWebSocketAutoResponse</code> が <code>pong</code> を返すが、これは<b>DO を起こさずに自動応答</b>する（＝起床課金が発生しない）点が重要。</li>
+    <li><b>入室時 dedup</b>：リロードすると古い接続が一瞬「ゾンビ」として残る。<code>hello</code> の <code>clientId</code>（<code>sessionStorage</code> 由来）が一致する<b>古いソケットを入室時に閉じる</b>ことで、接続数の無駄な膨張を即座に抑える。</li>
+    <li><b>手動クローズ</b>：<code>close</code>（個別）/ <code>closeAll</code>（自分以外）で、残ったソケットを能動的に掃除できる（可視化と対で学べる）。</li>
+  </ul>
+
+  <h3>8. コストモデル — なぜ常駐の監視を持たないか</h3>
+  <p>Hibernation により<b>待機中は無課金</b>（接続は保ったまま DO がメモリから退避）。費用はおおむね「<b>メッセージ数 × fan-out（受信者数）</b>」に比例する。ここで<b>定期的な心拍や掃除タイマー（reaper/alarm）を常駐させると、その都度 DO が起きて課金</b>される。EdgeChat はそれを避け、接続数の抑制は<b>入室時 dedup ＋手動クローズ</b>という「無料で済む方法」で行っている。</p>
+
+  <h3 class="crefh">参考文献</h3>
+  <ol class="cref">
+    <li>EdgeChat ソースコード — <code>src/channel.ts</code> / <code>src/index.ts</code></li>
+    <li>WS state（L2 inspector）解説 — <code>docs/ws-state.md</code></li>
+    <li>ULID 仕様 — <a href="https://github.com/ulid/spec">github.com/ulid/spec</a></li>
+    <li>Hono（Worker ルーター）— <a href="https://hono.dev/">hono.dev</a></li>
+  </ol>
+</section>
+
+<footer>EdgeChat — Cloudflare Workers / Durable Objects（SQLite・WebSocket Hibernation）</footer>
+</div>
+</body>
+</html>

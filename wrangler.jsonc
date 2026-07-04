@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "edgechat",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-26",
+  "observability": { "enabled": true },
+
+  // 静的フロント（public/）を Worker と同居配信。
+  // 既定では「アセット優先・未一致は Worker へフォールスルー」なので
+  // /ws/* と /api/* は Hono ルーターに届く。
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    // アクセスゲートで静的アセットも保護するため、Worker を先に通す。
+    "run_worker_first": true
+  },
+
+  // チャンネル = 1 Durable Object（協調の atom = 状態を集約する単位）
+  "durable_objects": {
+    "bindings": [
+      { "name": "CHANNEL", "class_name": "ChannelDurableObject" }
+    ]
+  },
+
+  // SQLite ストレージ版 DO
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ChannelDurableObject"] }
+  ]
+}

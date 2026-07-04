@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>EdgeChat — 解説</title>
+<link rel="stylesheet" href="explainer.css" />
+</head>
+<body>
+<div class="wrap">
+<h1 class="brand"><span class="b">EdgeChat</span> — 解説</h1>
+<nav class="nav">
+  <a href="index.html">概要</a>
+  <a href="websocket.html">WebSocket</a>
+  <a href="discord.html" class="active">Discord</a>
+  <a href="edgechat.html">EdgeChat</a>
+  <a href="cloudflare.html">Cloudflare</a>
+</nav>
+
+<div class="topic">Discord</div>
+
+<!-- abstract -->
+<section>
+  <h2>Abstract</h2>
+  <div class="triple">
+    <div><span class="k what">What</span><span>クライアントとサーバーを WebSocket（Gateway）で常時接続し、イベントを配信する設計。Discord がその代表例。</span></div>
+    <div><span class="k why">Why</span><span>多人数へ<b>即時同期</b>すること、および<b>誰がオンラインか（プレゼンス）</b>を表すこと。</span></div>
+    <div><span class="k how">How</span><span>接続 → 認証(<code>IDENTIFY</code>) → <b>心拍(Heartbeat)を定期送信</b> → イベント受信。切断時は <code>RESUME</code> で再開。</span></div>
+  </div>
+
+  <svg class="fig" viewBox="0 0 600 200" role="img" aria-label="Discordの心拍による死活監視">
+    <defs><marker id="mhb1" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6Z" fill="#8a90a2"/></marker></defs>
+    <rect x="50" y="14" width="120" height="32" rx="8" fill="#eef0ff" stroke="#5865f2"/>
+    <text x="110" y="35" text-anchor="middle" font-size="13.5" fill="#3b41a8" font-weight="600">クライアント</text>
+    <rect x="430" y="14" width="120" height="32" rx="8" fill="#eafaf0" stroke="#23a55a"/>
+    <text x="490" y="35" text-anchor="middle" font-size="13.5" fill="#1f7a45" font-weight="600">サーバー</text>
+    <line x1="110" y1="46" x2="110" y2="158" stroke="#d7dbe6"/>
+    <line x1="490" y1="46" x2="490" y2="158" stroke="#d7dbe6"/>
+    <text x="300" y="72" text-anchor="middle" font-size="12" fill="#444b5e">Hello（心拍の間隔を通知）</text>
+    <line x1="490" y1="80" x2="114" y2="80" stroke="#8a90a2" marker-end="url(#mhb1)"/>
+    <text x="300" y="104" text-anchor="middle" font-size="12" fill="#3b41a8">Heartbeat（定期送信）</text>
+    <line x1="110" y1="112" x2="486" y2="112" stroke="#5865f2" marker-end="url(#mhb1)"/>
+    <text x="300" y="136" text-anchor="middle" font-size="12" fill="#1f7a45">ACK</text>
+    <line x1="490" y1="144" x2="114" y2="144" stroke="#23a55a" marker-end="url(#mhb1)"/>
+    <text x="300" y="184" text-anchor="middle" font-size="12" fill="#b5651d">心拍が途絶える → サーバーが接続を切る（掃除）</text>
+  </svg>
+  <p class="cap">死活監視は「クライアントが心拍を送り、サーバーが監視する」向き</p>
+
+  <h3>設計の要点</h3>
+  <ul>
+    <li><b>プレゼンス＝接続状態の可視化</b>。複数端末でも<b>1人として統合</b>表示。メンバー一覧はその表れ。</li>
+    <li>応答しない接続はサーバーが切る。<b>生のソケットはユーザーに見せない</b>（見せるのは在席一覧）。</li>
+  </ul>
+</section>
+
+<!-- detail -->
+<section>
+  <h2>Detail</h2>
+  <p>Discord のリアルタイムは <b>Gateway</b>（WebSocket）。1本の接続の上を JSON（または ETF）のイベントが双方向に流れる。EdgeChat の設計はこの定石を下敷きにしている。</p>
+
+  <h3>1. 接続と符号化 — なぜ URL を取りに行くか</h3>
+  <ul>
+    <li>固定 URL に直結せず、まず <code>GET /gateway</code>（Bot は <code>/gateway/bot</code>）で<b>接続先を問い合わせる</b>。理由は、接続先をサーバー側で<b>分散・差し替え</b>できるようにするため（特定ホストへの固定化を避ける）。</li>
+    <li><code>?v=10&amp;encoding=json</code> のように<b>バージョンと符号化</b>を指定。<code>v</code> は互換性のための API 版、<code>encoding</code> は <code>json</code>（可読）か <code>etf</code>（バイナリで小さく速い）。</li>
+    <li><code>compress=zlib-stream</code> で<b>ストリーム圧縮</b>を有効化でき、大量のイベントの帯域を抑える。</li>
+  </ul>
+
+  <h3>2. オペコード — なぜ番号で種類を分けるか</h3>
+  <p>1本の WebSocket の上を、認証・心拍・イベントなど<b>性質の違うメッセージが混在</b>して流れる。各メッセージ先頭の <b>opcode（番号）</b>で種類を示し、受信側が処理を振り分けられるようにしている（WebSocket の opcode とは別の、アプリ層の番号）。</p>
+  <table>
+    <tr><th>op</th><th>名称</th><th>方向</th></tr>
+    <tr><td>0</td><td>Dispatch（イベント。<code>s</code>=連番, <code>t</code>=イベント名）</td><td>recv</td></tr>
+    <tr><td>1</td><td>Heartbeat</td><td>send/recv</td></tr>
+    <tr><td>2</td><td>Identify（認証）</td><td>send</td></tr>
+    <tr><td>6</td><td>Resume</td><td>send</td></tr>
+    <tr><td>7</td><td>Reconnect（再接続要求）</td><td>recv</td></tr>
+    <tr><td>9</td><td>Invalid Session</td><td>recv</td></tr>
+    <tr><td>10</td><td>Hello（<code>heartbeat_interval</code> を通知）</td><td>recv</td></tr>
+    <tr><td>11</td><td>Heartbeat ACK</td><td>recv</td></tr>
+  </table>
+
+  <h3>3. 接続ライフサイクル — 各ステップの役割</h3>
+  <svg class="fig" viewBox="0 0 600 312" role="img" aria-label="Discord Gateway ライフサイクル">
+    <defs><marker id="mgw" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6Z" fill="#8a90a2"/></marker></defs>
+    <rect x="50" y="14" width="120" height="32" rx="8" fill="#eef0ff" stroke="#5865f2"/>
+    <text x="110" y="35" text-anchor="middle" font-size="13.5" fill="#3b41a8" font-weight="600">クライアント</text>
+    <rect x="430" y="14" width="120" height="32" rx="8" fill="#eafaf0" stroke="#23a55a"/>
+    <text x="490" y="35" text-anchor="middle" font-size="13.5" fill="#1f7a45" font-weight="600">サーバー</text>
+    <line x1="110" y1="46" x2="110" y2="304" stroke="#d7dbe6"/>
+    <line x1="490" y1="46" x2="490" y2="304" stroke="#d7dbe6"/>
+    <text x="300" y="72" text-anchor="middle" font-size="12" fill="#444b5e">Hello (op10)：heartbeat_interval</text>
+    <line x1="490" y1="80" x2="114" y2="80" stroke="#8a90a2" marker-end="url(#mgw)"/>
+    <text x="300" y="104" text-anchor="middle" font-size="12" fill="#444b5e">Identify (op2)：token / intents</text>
+    <line x1="110" y1="112" x2="486" y2="112" stroke="#8a90a2" marker-end="url(#mgw)"/>
+    <text x="300" y="136" text-anchor="middle" font-size="12" fill="#444b5e">Ready：session_id / resume_gateway_url</text>
+    <line x1="490" y1="144" x2="114" y2="144" stroke="#8a90a2" marker-end="url(#mgw)"/>
+    <text x="300" y="178" text-anchor="middle" font-size="12" fill="#3b41a8">Heartbeat (op1)（間隔ごとに繰り返し）</text>
+    <line x1="110" y1="186" x2="486" y2="186" stroke="#5865f2" marker-end="url(#mgw)"/>
+    <text x="300" y="210" text-anchor="middle" font-size="12" fill="#1f7a45">Heartbeat ACK (op11)</text>
+    <line x1="490" y1="218" x2="114" y2="218" stroke="#23a55a" marker-end="url(#mgw)"/>
+    <line x1="30" y1="244" x2="570" y2="244" stroke="#c9cee0" stroke-dasharray="5 4"/>
+    <text x="300" y="240" text-anchor="middle" font-size="11" fill="#9aa0ad">— 切断後 —</text>
+    <text x="300" y="270" text-anchor="middle" font-size="12" fill="#444b5e">Resume (op6)：session_id / seq</text>
+    <line x1="110" y1="278" x2="486" y2="278" stroke="#8a90a2" marker-end="url(#mgw)"/>
+    <text x="300" y="300" text-anchor="middle" font-size="12" fill="#444b5e">取りこぼしイベントを再送</text>
+    <line x1="490" y1="300" x2="114" y2="300" stroke="#8a90a2" marker-end="url(#mgw)"/>
+  </svg>
+  <p class="cap">接続 → Hello → Identify → Ready → 心拍ループ。切断後は Resume で取りこぼしを再送</p>
+  <ul>
+    <li><b>Hello</b>：サーバーが最初に <code>heartbeat_interval</code>（心拍の間隔）を教える。<b>クライアントが心拍の周期を知る</b>ために必要。</li>
+    <li><b>Identify</b>：トークンで認証し、欲しいイベント種別（intents）を宣言する。<b>誰が・何を受け取るか</b>をここで確定。</li>
+    <li><b>Ready</b>：サーバーが <code>session_id</code> と <code>resume_gateway_url</code> を返す。<b>後で再開（Resume）するための引換券</b>。</li>
+    <li><b>心拍ループ</b>：以降、間隔ごとに Heartbeat と ACK を往復し、接続が生きているか相互に確認する。</li>
+  </ul>
+
+  <h3>4. 心拍と再開 — なぜクライアントが心拍を送るか</h3>
+  <p><b>心拍（Heartbeat）</b>は「まだ生きている」を伝える定期信号。Discord は<b>クライアントが送り、サーバーが ACK で返す</b>方式を採る。これには2つの効用がある。</p>
+  <ul>
+    <li><b>接続の維持</b>：NAT やプロキシは無通信の TCP を一定時間で切る。定期的に小さな信号を流すことで切断を防ぐ。</li>
+    <li><b>双方向の死活監視</b>：<b>サーバーは</b>心拍が来ない接続を「死んだ」とみなして切る。<b>クライアントは</b>ACK が返らないことで「サーバー側が無反応」と気づき、再接続へ動ける。</li>
+  </ul>
+  <p>切断後は <b>Resume</b>：<code>session_id</code> と最後に受け取った連番 <code>s</code> を送ると、サーバーが<b>取りこぼしたイベントだけ再送</b>する（最初からやり直さない＝復帰が軽い）。セッションが無効なら <b>Invalid Session</b> が返り、<b>Identify からやり直す</b>。</p>
+  <p class="note">EdgeChat はこの「クライアント発の心拍」を学習用に観察できるが、コストを抑えるため<b>常駐の心拍で DO を起こさない</b>設計にしている（詳細は EdgeChat 章）。</p>
+
+  <h3>5. Intents / プレゼンス / シャーディング</h3>
+  <ul>
+    <li><b>Gateway Intents</b>：受け取りたいイベントを選ぶ<b>ビットマスク</b>。全部を受けると<b>帯域も処理も無駄</b>になるため、必要な種類だけ購読する。<code>GUILD_MEMBERS</code> / <code>GUILD_PRESENCES</code> / <code>MESSAGE_CONTENT</code> など<b>プライバシー影響が大きいものは申請制</b>（特権 intent）。</li>
+    <li><b>プレゼンス</b>：ユーザーの状態（<code>online/idle/dnd/invisible/offline</code>）とアクティビティ。複数端末で同時接続していても<b>1人の状態に統合</b>して見せる（接続の数ではなく「人」を見せる）。</li>
+    <li><b>シャーディング</b>：1本の接続では巨大規模を捌けないため、大規模 Bot は guild 群を<b>複数のシャード（接続）に分割</b>する。送信にはレート制限（概ね 120 コマンド/60 秒）があり、過負荷を防ぐ。</li>
+  </ul>
+
+  <h3 class="crefh">参考文献</h3>
+  <ol class="cref">
+    <li>Discord Developer Docs — <i>Gateway</i> — <a href="https://discord.com/developers/docs/topics/gateway">discord.com/developers/docs/topics/gateway</a></li>
+    <li>Discord Developer Docs — <i>Gateway Events</i> — <a href="https://discord.com/developers/docs/topics/gateway-events">discord.com/developers/docs/topics/gateway-events</a></li>
+    <li>Discord Developer Docs — <i>Opcodes and Status Codes</i> — <a href="https://discord.com/developers/docs/topics/opcodes-and-status-codes">discord.com/developers/docs/topics/opcodes-and-status-codes</a></li>
+    <li>Discord Developer Docs — <i>Gateway Intents</i> — <a href="https://discord.com/developers/docs/topics/gateway#gateway-intents">discord.com/developers/docs/topics/gateway#gateway-intents</a></li>
+  </ol>
+</section>
+
+<footer>EdgeChat — Cloudflare Workers / Durable Objects（SQLite・WebSocket Hibernation）</footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>EdgeChat — 解説</title>
+<link rel="stylesheet" href="explainer.css" />
+</head>
+<body>
+<div class="wrap">
+<h1 class="brand"><span class="b">EdgeChat</span> — 解説</h1>
+<nav class="nav">
+  <a href="index.html">概要</a>
+  <a href="websocket.html">WebSocket</a>
+  <a href="discord.html">Discord</a>
+  <a href="edgechat.html">EdgeChat</a>
+  <a href="cloudflare.html" class="active">Cloudflare</a>
+</nav>
+
+<div class="topic">Cloudflare</div>
+
+<!-- abstract -->
+<section>
+  <h2>Abstract</h2>
+  <div class="triple">
+    <div><span class="k what">What</span><span>エッジで動くサーバーレス実行環境 <b>Workers</b> と、状態を持つ単一オブジェクト <b>Durable Objects (DO)</b>。</span></div>
+    <div><span class="k why">Why</span><span>低レイテンシで、<b>状態を1箇所に集約</b>しつつ、<b>待機中は無課金</b>のままリアルタイム接続を保つこと。</span></div>
+    <div><span class="k how">How</span><span>Worker が <code>/ws/:channel</code> を <code>getByName</code> で同一 DO へ転送 → DO が <code>acceptWebSocket</code> で接続を保持し配信。</span></div>
+  </div>
+
+  <svg class="fig" viewBox="0 0 600 190" role="img" aria-label="WebSocket Hibernation のライフサイクル">
+    <defs><marker id="mhib" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6Z" fill="#8a90a2"/></marker></defs>
+    <rect x="44" y="56" width="180" height="64" rx="10" fill="#eef0ff" stroke="#5865f2"/>
+    <text x="134" y="84" text-anchor="middle" font-size="13.5" fill="#3b41a8" font-weight="600">稼働 (Active)</text>
+    <text x="134" y="104" text-anchor="middle" font-size="11.5" fill="#5b6172">DO 実行中＝課金</text>
+    <rect x="376" y="56" width="184" height="64" rx="10" fill="#f1f2f6" stroke="#9aa0ad"/>
+    <text x="468" y="84" text-anchor="middle" font-size="13.5" fill="#3a3f4d" font-weight="600">Hibernate</text>
+    <text x="468" y="104" text-anchor="middle" font-size="11.5" fill="#5b6172">接続維持・実行は無課金</text>
+    <line x1="224" y1="74" x2="372" y2="74" stroke="#8a90a2" marker-end="url(#mhib)"/>
+    <text x="298" y="66" text-anchor="middle" font-size="11.5" fill="#444b5e">無通信が続く</text>
+    <line x1="376" y1="104" x2="228" y2="104" stroke="#8a90a2" marker-end="url(#mhib)"/>
+    <text x="300" y="120" text-anchor="middle" font-size="11.5" fill="#444b5e">メッセージ到来 → 起床・状態復元</text>
+    <text x="300" y="160" text-anchor="middle" font-size="11.5" fill="#9aa0ad">接続は切れない（serializeAttachment で状態を保持し、起床時に復元）</text>
+  </svg>
+  <p class="cap">待機中は眠って無課金、メッセージで起きて処理し、また眠る</p>
+
+  <h3>主な特性</h3>
+  <ul>
+    <li><b>DO</b>: 同名は必ず同一インスタンス（<b>決定的ルーティング</b>）／<b>単一スレッド＝順序保証</b>／<b>SQLite 内蔵</b>。</li>
+    <li><b>Hibernation</b>: 接続を保ったまま退避＝無課金。効くのは<b>メッセージ頻度</b>。</li>
+    <li>制約: 休眠中はコード実行不可（“今休眠中”を通知できない）。デプロイ時は全接続が切れる。</li>
+  </ul>
+</section>
+
+<!-- detail -->
+<section>
+  <h2>Detail</h2>
+
+  <h3>1. Workers（V8 isolate とは）</h3>
+  <p>Workers は<b>サーバーレス</b>の実行環境。各リクエストはサーバーやコンテナではなく、<b>V8 isolate</b> という軽量なサンドボックスで動く。isolate は1つの V8 エンジン内でメモリを分離した実行単位で、<b>OS やコンテナの起動を伴わない</b>。だから<b>コールドスタートがほぼミリ秒</b>で、ユーザーに近い世界中のエッジで安価に動く。</p>
+  <ul>
+    <li>リクエストごとに <code>fetch</code> ハンドラが走る。CPU 時間などの実行上限がある。</li>
+    <li>isolate 単体は資源を持たない。外部資源は<b>バインディング</b>（DO / KV / R2 / D1 / Assets…）＝環境に注入される「能力の取っ手」で使う。</li>
+  </ul>
+
+  <h3>2. Durable Objects — 単一インスタンス＋単一スレッドがなぜ効くか</h3>
+  <p>通常の Workers は<b>状態を持たない</b>（どの拠点のどの isolate で動くか不定）。これでは「同じチャンネルの全員を1か所に集めて配信する」協調ができない。<b>Durable Object</b> は名前から<b>ただ1つのインスタンス</b>を決め、そこに状態を集約することでこれを可能にする。</p>
+  <svg class="fig" viewBox="0 0 600 170" role="img" aria-label="DO の決定的ルーティング">
+    <defs><marker id="madr" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6Z" fill="#8a90a2"/></marker></defs>
+    <rect x="20" y="16" width="190" height="34" rx="7" fill="#eef0ff" stroke="#5865f2"/><text x="115" y="38" text-anchor="middle" font-size="11.5" fill="#3b41a8">getByName('general') ①</text>
+    <rect x="20" y="64" width="190" height="34" rx="7" fill="#eef0ff" stroke="#5865f2"/><text x="115" y="86" text-anchor="middle" font-size="11.5" fill="#3b41a8">getByName('general') ②</text>
+    <rect x="20" y="112" width="190" height="34" rx="7" fill="#eef0ff" stroke="#5865f2"/><text x="115" y="134" text-anchor="middle" font-size="11.5" fill="#3b41a8">getByName('general') ③</text>
+    <line x1="210" y1="33" x2="378" y2="76" stroke="#8a90a2" marker-end="url(#madr)"/>
+    <line x1="210" y1="81" x2="378" y2="84" stroke="#8a90a2" marker-end="url(#madr)"/>
+    <line x1="210" y1="129" x2="378" y2="92" stroke="#8a90a2" marker-end="url(#madr)"/>
+    <rect x="382" y="52" width="196" height="62" rx="10" fill="#eafaf0" stroke="#23a55a"/>
+    <text x="480" y="78" text-anchor="middle" font-size="13" fill="#1f7a45" font-weight="600">DO「general」</text>
+    <text x="480" y="96" text-anchor="middle" font-size="11" fill="#1f7a45">常に同一インスタンス</text>
+  </svg>
+  <p class="cap">同名は必ず同一インスタンスへ（決定的ルーティング）＝状態の単一集約点</p>
+  <ul>
+    <li><b>決定的ルーティング</b>：<code>idFromName(name)</code> は同じ名前から常に同じ ID を返し、<code>getByName(name)</code> は<b>同名→必ず同一インスタンス</b>へ導く。だから「<code>general</code> チャンネル」の参加者は世界のどこからでも同じ DO に集まる。</li>
+    <li><b>単一スレッド</b>：1 DO は要求を<b>逐次処理</b>する。入力／出力ゲートにより、ストレージ I/O 中に別ハンドラが割り込まない。結果、<b>ロックを書かずに強一貫性</b>が得られ、「保存してから配信」の順序が崩れない。</li>
+    <li><b>ストレージ</b>：SQLite バックエンド（<code>ctx.storage.sql.exec</code> は同期）または KV API。トランザクショナルで、書き込みは確実に永続化される。</li>
+    <li><b>アラーム</b>：<code>storage.setAlarm()</code> で将来時刻に <code>alarm()</code> を起こせる（休眠対応の定期処理）。<b>RPC</b>：<code>DurableObject</code> を継承しメソッドを直接呼ぶ。</li>
+  </ul>
+
+  <h3>3. WebSocket Hibernation API — なぜ「眠れる」必要があるか</h3>
+  <p>チャットの接続は<b>大半の時間アイドル</b>（誰も喋っていない）。その間ずっと DO をメモリに常駐させると、接続を抱えるだけで<b>実行時間が課金</b>され続けてしまう。<b>Hibernation</b> は、<b>接続（ソケット）は維持したまま DO をメモリから退避</b>させる仕組み。退避中は実行していないので<b>無課金</b>で、メッセージが届くと<b>起床して状態を復元</b>し、処理してまた眠る。</p>
+  <p>そのため通常の <code>addEventListener</code> 方式ではなく、<b>DO クラスのハンドラ</b>と <code>ctx</code> API を使う（退避・復元をランタイムが管理できるようにするため）。</p>
+  <pre>// 受理（hibernation 対応）
+this.ctx.acceptWebSocket(server, tags?)
+// ハンドラ（DO のメソッド）
+webSocketMessage(ws, data) / webSocketClose(ws, code, reason, clean) / webSocketError(ws, e)
+// 接続ごとの状態を退避/復元（休眠を跨ぐ）
+ws.serializeAttachment(meta) / ws.deserializeAttachment()
+// 保持中の全ソケット
+this.ctx.getWebSockets(tag?)
+// 起こさずに自動応答（ping/pong 等）
+this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping","pong"))</pre>
+  <ul>
+    <li><b>復帰時はコンストラクタが再実行</b>される（メモリは消えているため）。<code>getWebSockets()</code> ＋ <code>deserializeAttachment()</code> で<b>各接続の素性からメモリ状態を作り直す</b>。だから接続メタをソケットに貼っておくことが重要。</li>
+    <li><b>自動応答</b>が効く理由：keepalive の ping に答えるためだけに毎回起床していては課金が嵩む。<code>setWebSocketAutoResponse</code> は<b>起床せずに pong を返す</b>ので、アイドル維持が無料で済む。</li>
+    <li>課金：休眠中の実行時間は課金されない。<b>起床を伴う受信やアラームはリクエストとして課金</b>される（だから常駐の心拍/掃除は持たない＝EdgeChat 章のコスト方針）。</li>
+  </ul>
+
+  <h3>4. Workers Assets と Wrangler</h3>
+  <ul>
+    <li><b>Assets</b>：静的ディレクトリを配信。<code>binding</code>（<code>env.ASSETS.fetch</code>）で Worker から呼べる。<code>run_worker_first</code> を立てると<b>静的配信より先に必ず Worker を通す</b>（認証ゲートを全パスに効かせるため）。<code>not_found_handling</code> で SPA 的な fallback も設定可。</li>
+    <li><b>wrangler.jsonc</b>：デプロイ設定の単一の真実。<code>durable_objects.bindings</code>、<code>migrations</code>（DO クラス導入は <code>new_sqlite_classes</code>）、<code>assets</code>、<code>compatibility_date</code>、secrets / <code>vars</code> を宣言する。</li>
+  </ul>
+
+  <h3>5. 制約と料金 — 設計に効く前提</h3>
+  <ul>
+    <li><b>休眠中はコードを実行できない</b>。ゆえに「今まさに休眠中」をサーバーからリアルタイム通知することは原理的にできない（状態はクライアント側の推定で表す）。</li>
+    <li><b>デプロイ時は全 WebSocket が切断</b>される（新コードへ入れ替わるため）。再接続はクライアント側のロジックで担う。</li>
+    <li>DO 1個あたりの WebSocket 数に上限がある（公式ドキュメント上およそ 32,768）。</li>
+    <li><b>無料枠</b>：Workers/DO のリクエストは概ね 10 万/日。SQLite バックエンドの DO は無料プランで使える。超過時は Workers Paid（$5/月〜）。</li>
+  </ul>
+  <p class="note">数値（無料枠・上限・料金）は変動するため、必ず公式の Limits / Pricing を参照（本章末の参考文献）。</p>
+
+  <h3 class="crefh">参考文献</h3>
+  <ol class="cref">
+    <li>Cloudflare Docs — <i>Workers</i> — <a href="https://developers.cloudflare.com/workers/">developers.cloudflare.com/workers/</a></li>
+    <li>Cloudflare Docs — <i>Workers Limits</i> — <a href="https://developers.cloudflare.com/workers/platform/limits/">developers.cloudflare.com/workers/platform/limits/</a></li>
+    <li>Cloudflare Docs — <i>Workers Pricing</i> — <a href="https://developers.cloudflare.com/workers/platform/pricing/">developers.cloudflare.com/workers/platform/pricing/</a></li>
+    <li>Cloudflare Docs — <i>Durable Objects</i> — <a href="https://developers.cloudflare.com/durable-objects/">developers.cloudflare.com/durable-objects/</a></li>
+    <li>Cloudflare Docs — <i>Durable Objects: Use WebSockets / Hibernation</i> — <a href="https://developers.cloudflare.com/durable-objects/best-practices/websockets/">developers.cloudflare.com/durable-objects/best-practices/websockets/</a></li>
+    <li>Cloudflare Docs — <i>Durable Objects: WebSockets API</i> — <a href="https://developers.cloudflare.com/durable-objects/api/websockets/">developers.cloudflare.com/durable-objects/api/websockets/</a></li>
+    <li>Cloudflare Docs — <i>Durable Objects: Storage API（SQL）</i> — <a href="https://developers.cloudflare.com/durable-objects/api/storage-api/">developers.cloudflare.com/durable-objects/api/storage-api/</a></li>
+    <li>Cloudflare Docs — <i>Durable Objects: Alarms</i> — <a href="https://developers.cloudflare.com/durable-objects/api/alarms/">developers.cloudflare.com/durable-objects/api/alarms/</a></li>
+    <li>Cloudflare Docs — <i>Durable Objects Pricing</i> — <a href="https://developers.cloudflare.com/durable-objects/platform/pricing/">developers.cloudflare.com/durable-objects/platform/pricing/</a></li>
+    <li>Cloudflare Docs — <i>Workers: Static Assets</i> — <a href="https://developers.cloudflare.com/workers/static-assets/">developers.cloudflare.com/workers/static-assets/</a></li>
+    <li>Cloudflare Docs — <i>Wrangler Configuration</i> — <a href="https://developers.cloudflare.com/workers/wrangler/configuration/">developers.cloudflare.com/workers/wrangler/configuration/</a></li>
+  </ol>
+</section>
+
+<footer>EdgeChat — Cloudflare Workers / Durable Objects（SQLite・WebSocket Hibernation）</footer>
+</div>
+</body>
+</html>

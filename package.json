@@ -1,0 +1,26 @@
+{
+  "name": "edgechat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Discord風リアルタイムチャット + WebSocket状態の可視化（Cloudflare Workers / Durable Objects）",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "cf-typegen": "wrangler types",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "hono": "^4"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.16",
+    "@playwright/test": "^1.61.1",
+    "typescript": "^5",
+    "vitest": "^4.1.0",
+    "wrangler": "^4"
+  }
+}

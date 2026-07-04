@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>EdgeChat</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+    />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚡</text></svg>" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <!-- 表示名入力オーバーレイ -->
+    <div id="gate" class="gate" hidden>
+      <form id="gate-form" class="gate-card">
+        <div class="gate-logo"><span class="gate-mark">⚡</span> EdgeChat</div>
+        <p class="gate-sub">Cloudflare エッジ上のリアルタイムチャット ＋ WebSocket 計器</p>
+        <label for="gate-name">表示名</label>
+        <input id="gate-name" name="name" maxlength="32" autocomplete="off" placeholder="例: tasuku" required />
+        <button type="submit">入室</button>
+      </form>
+    </div>
+
+    <div class="app" id="app" hidden>
+      <!-- 第1列: サーバーレール（固定） -->
+      <nav class="rail" aria-label="サーバー">
+        <div class="rail-server active" title="EdgeChat" aria-hidden="true"><span class="rail-mark">⚡</span></div>
+        <div class="rail-divider" aria-hidden="true"></div>
+        <div class="rail-icon" title="（装飾）" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 5a1 1 0 0 1 1 1v5h5a1 1 0 1 1 0 2h-5v5a1 1 0 1 1-2 0v-5H6a1 1 0 1 1 0-2h5V6a1 1 0 0 1 1-1z"/></svg>
+        </div>
+      </nav>
+
+      <!-- 第2列: チャンネルサイドバー（リサイズ＋折りたたみ） -->
+      <aside class="sidebar" id="sidebar">
+        <header class="sidebar-head">
+          <span class="sidebar-title">EdgeChat</span>
+          <span class="sidebar-chevron" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </span>
+        </header>
+
+        <div class="sidebar-scroll">
+          <div class="cat-label">Text Channels</div>
+          <nav id="channels" class="channels" aria-label="チャンネル"></nav>
+        </div>
+
+        <div class="user-panel">
+          <button id="user-id-btn" class="user-id" title="表示名を変更" aria-label="表示名を変更">
+            <span class="avatar-wrap">
+              <span id="me-avatar"></span>
+              <span class="status-dot online" aria-hidden="true"></span>
+            </span>
+            <span class="user-meta">
+              <span id="me-name" class="user-name">—</span>
+              <span class="user-tag">オンライン</span>
+            </span>
+          </button>
+          <button id="settings-gear" class="icon-btn" title="表示名を変更" aria-label="設定（表示名を変更）">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+
+        <div
+          class="resizer sidebar-resizer"
+          id="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="サイドバーの幅"
+          tabindex="0"
+          title="ドラッグで幅変更 / ダブルクリックで既定幅"
+        ></div>
+      </aside>
+
+      <!-- 第3列: チャット -->
+      <main class="chat">
+        <header class="chat-head">
+          <button id="toggle-sidebar" class="icon-btn head-toggle" title="チャンネル一覧の表示切替" aria-label="チャンネル一覧の表示切替" aria-pressed="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <span class="chat-hash" aria-hidden="true">#</span>
+          <span class="chat-title" id="cur-channel">general</span>
+          <span class="conn-state">
+            <span id="conn-dot" class="dot"></span>
+            <span id="conn-label">接続中…</span>
+          </span>
+          <div class="chat-head-right">
+            <button id="toggle-panel" class="icon-btn" title="メンバー / WS state の表示切替" aria-label="メンバー / WS state の表示切替" aria-pressed="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <div id="messages" class="messages" aria-live="polite">
+          <button id="load-more" class="load-more" hidden>↑ 古い履歴を読み込む</button>
+        </div>
+
+        <form id="composer" class="composer">
+          <span class="composer-plus" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><path d="M12 5a1 1 0 0 1 1 1v5h5a1 1 0 1 1 0 2h-5v5a1 1 0 1 1-2 0v-5H6a1 1 0 1 1 0-2h5V6a1 1 0 0 1 1-1z"/></svg>
+          </span>
+          <input
+            id="composer-input"
+            autocomplete="off"
+            maxlength="2000"
+            placeholder="#general へメッセージを送信"
+          />
+          <span class="composer-emoji" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="9" y1="10" x2="9" y2="10"/><line x1="15" y1="10" x2="15" y2="10"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/></svg>
+          </span>
+          <button type="submit" class="composer-send" aria-label="送信">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          </button>
+        </form>
+      </main>
+
+      <!-- 第4列: 右パネル（Members / WS state）リサイズ＋折りたたみ -->
+      <aside class="panel" id="panel">
+        <div
+          class="resizer panel-resizer"
+          id="panel-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="パネルの幅"
+          tabindex="0"
+          title="ドラッグで幅変更 / ダブルクリックで既定幅"
+        ></div>
+
+        <div class="panel-tabs" role="tablist">
+          <button id="tab-members" class="tab active" role="tab" aria-selected="true">Members</button>
+          <button id="tab-wsstate" class="tab" role="tab" aria-selected="false">WS state</button>
+          <button id="tab-console" class="tab" role="tab" aria-selected="false">Console</button>
+        </div>
+
+        <!-- L1 presence -->
+        <section id="view-members" class="panel-body" role="tabpanel">
+          <div class="panel-section-title">オンライン — <span id="members-count">0</span></div>
+          <ul id="members" class="members"></ul>
+        </section>
+
+        <!-- L2 inspector -->
+        <section id="view-wsstate" class="panel-body" role="tabpanel" hidden>
+          <p class="ws-intro">
+            これは <b>WebSocket 接続の生状態</b>です。
+            <b class="ws-hl">sockets は接続数（人数ではありません）</b> — タブ/再読込ごとに増え、
+            Members タブの在席人数とは一致しません。
+          </p>
+
+          <div class="ws-group-label">
+            Durable Object<span class="ws-group-sub">このチャンネル ＝ 1 DO</span>
+          </div>
+          <div class="do-summary">
+            <div class="stat">
+              <span class="stat-k">sockets（接続数）</span>
+              <span id="ws-sockets" class="stat-v">0</span>
+              <span id="ws-breakdown" class="stat-sub"></span>
+            </div>
+            <div class="stat" id="ws-state-box">
+              <span class="stat-k">DO state</span>
+              <span id="ws-do-state" class="stat-v">—</span>
+            </div>
+            <div class="stat"><span class="stat-k">stored msgs</span><span id="ws-stored" class="stat-v">0</span></div>
+            <div class="stat"><span class="stat-k">fan-outs</span><span id="ws-fanouts" class="stat-v">0</span></div>
+          </div>
+          <p id="hib-note" class="hib-note"></p>
+
+          <div class="ws-group-label">
+            接続 sockets<span class="ws-group-sub"><span id="conns-count">0</span> 本 · クリックで詳細</span>
+            <button id="conns-close-all" class="conns-close-all" type="button">他の全接続を閉じる</button>
+          </div>
+          <div class="ws-legend">
+            <span class="lg" title="hello 送信済み・アクティブ"><span class="lg-dot s-active"></span>入室済み</span>
+            <span class="lg" title="60秒以上 無通信"><span class="lg-dot s-idle"></span>idle</span>
+            <span class="lg" title="接続したが hello 未送信（名前未確定・presence非掲載）。多くは閉じ損ねた古い接続＝ゾンビソケット"><span class="lg-dot s-connecting"></span>未参加</span>
+          </div>
+          <ul id="conns" class="conns"></ul>
+
+          <div class="ws-group-label">
+            イベントログ<span class="ws-group-sub">connect / join / close</span>
+          </div>
+          <ul id="events" class="events"></ul>
+        </section>
+
+        <!-- WS Console（送受信フレームの可視化＋任意フレーム送信） -->
+        <section id="view-console" class="panel-body console" role="tabpanel" hidden>
+          <div class="con-toolbar">
+            <label class="con-filter">
+              <input type="checkbox" id="con-hide-ping" checked /> ping/pong を隠す
+            </label>
+            <button id="con-clear" class="con-clear" type="button">クリア</button>
+          </div>
+          <div class="con-log" id="frames-scroll">
+            <ul id="frames" class="frames"></ul>
+          </div>
+          <div class="con-compose">
+            <div class="con-templates">
+              <button type="button" data-tpl="hello">hello</button>
+              <button type="button" data-tpl="send">send</button>
+              <button type="button" data-tpl="history">history</button>
+              <button type="button" data-tpl="inspect">inspect</button>
+              <button type="button" data-tpl="ping">ping</button>
+            </div>
+            <textarea id="frame-input" rows="3" spellcheck="false" placeholder='{"type":"send","text":"hi"}'></textarea>
+            <div class="con-actions">
+              <span id="frame-err" class="con-err"></span>
+              <button id="frame-send" class="con-send" type="button">送信 (⌘/Ctrl+Enter)</button>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <div id="scrim" class="scrim" hidden></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
